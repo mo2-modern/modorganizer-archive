@@ -1,0 +1,69 @@
+name: Build Archive (modern)
+
+# CI for the mo2-modern fork. It builds `modern` and nothing else.
+#
+# build.yml next to this file is upstream's and cannot pass here: it wants
+# ModOrganizer2's Azure binary cache (AZ_BLOB_VCPKG_URL / AZ_BLOB_SAS), which this
+# org does not have, and it runs on windows-2022, which has no v145 toolset. It
+# is kept byte-identical to upstream so a sync never conflicts on it, and it is
+# meant to be disabled in this repository's Actions settings.
+
+on:
+  push:
+    branches: [modern]
+  pull_request:
+    branches: [modern]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Same label as mo2-superbuild: VS 2026 with v145. windows-2025 is VS 2022.
+    runs-on: windows-2025-vs2026
+    timeout-minutes: 60
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # CMakePresets.json resolves the toolchain through $env{VCPKG_ROOT}.
+      - name: Point VCPKG_ROOT at the runner's vcpkg
+        shell: pwsh
+        run: |
+          $root = $env:VCPKG_INSTALLATION_ROOT
+          if (-not $root -or -not (Test-Path "$root/scripts/buildsystems/vcpkg.cmake")) {
+            throw "This runner image has no vcpkg at VCPKG_INSTALLATION_ROOT ('$root')."
+          }
+          "VCPKG_ROOT=$root" | Out-File $env:GITHUB_ENV -Append
+
+      # vcpkg's `files` provider, carried by actions/cache. Not x-gha: that
+      # backend was removed from vcpkg and silently builds everything from source.
+      - name: Cache vcpkg binaries
+        uses: actions/cache@v6
+        with:
+          path: vcpkg-cache
+          key: vcpkg-${{ runner.os }}-vs2026-${{ hashFiles('vcpkg.json') }}
+          restore-keys: |
+            vcpkg-${{ runner.os }}-vs2026-
+
+      - name: Configure
+        shell: pwsh
+        env:
+          VCPKG_BINARY_SOURCES: "clear;files,${{ github.workspace }}\\vcpkg-cache,readwrite"
+        run: cmake --preset vs2026-windows-shared "-DCMAKE_INSTALL_PREFIX=install"
+
+      - name: Build
+        shell: pwsh
+        run: cmake --build vsbuild --config RelWithDebInfo
+
+      - name: Install
+        shell: pwsh
+        run: cmake --install vsbuild --config RelWithDebInfo
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: archive
+          path: install
+          if-no-files-found: error
